@@ -23,6 +23,8 @@ import os
 import time
 import datetime
 import pytz
+from decimal import Decimal
+import json
 
 plugin = Plugin()
 
@@ -39,8 +41,10 @@ class StableChannel:
         our_balance: float,
         their_balance: float,
         deliquency_meter: int,
-        stable_receiver_dollar_amount: float,   # New attribute
-        stable_provider_dollar_amount: float    # New attribute
+        stable_receiver_dollar_amount: float,
+        stable_provider_dollar_amount: float,
+        timestamp: int,
+        formatted_datetime: str
     ):
         self.plugin = plugin
         self.short_channel_id = short_channel_id
@@ -54,20 +58,12 @@ class StableChannel:
         self.deliquency_meter = deliquency_meter
         self.stable_receiver_dollar_amount = stable_receiver_dollar_amount
         self.stable_provider_dollar_amount = stable_provider_dollar_amount
+        self.timestamp: int
+        self.formatted_datetime: str
 
-    def print_values(self):
-        print("Plugin:", self.plugin)
-        print("Short Channel id:", self.short_channel_id)
-        print("Expected Dollar Amount:", self.expected_dollar_amount)
-        print("Minimum Margin Ratio:", self.minimum_margin_ratio)
-        print("Is Stable Receiver:", self.is_stable_receiver)
-        print("Counterparty:", self.counterparty)
-        print("Lightning RPC path", self.lightning_rpc_path)
-        print("Our Balance:", self.our_balance)
-        print("Their Balance:", self.their_balance)
-        print("Deliquency Meter:", self.deliquency_meter)
-        print("Stable Receiver Dollar Amount:", self.stable_receiver_dollar_amount)
-        print("Stable Provider Dollar Amount:", self.stable_provider_dollar_amount)
+    def log_json(instance):
+        print(json.dumps(instance.__dict__, indent=4, default=str))
+
 
 Source = namedtuple('Source', ['name', 'urlformat', 'replymembers'])
 
@@ -161,38 +157,38 @@ def get_rates(plugin, currency):
         if r is not None:
             rates[s.name] = r
 
+    print("rates line 165",rates)
     return rates
 
 ##############
-@plugin.method("listalltransactions")
-def listalltransactions():
-    l1 = LightningRpc("/home/ubuntu/.lightning/testnet/lightning-rpc")
-    balances = l1.listtransactions()
-    print(balances)
-    return balances
+# @plugin.method("listalltransactions")
+# def listalltransactions():
+#     l1 = LightningRpc("/home/ubuntu/.lightning/testnet/lightning-rpc")
+#     balances = l1.listtransactions()
+#     print(balances)
+#     return balances
 
-@plugin.method("printinvoice")
-def printinvoice():
-    """Prints invoice."""
-    l1 = LightningRpc("/home/ubuntu/.lightning/testnet/lightning-rpc")
-    invoice = l1.invoice(100, "lbl{}".format(random.random()), "testpayment")
-    print("invoice")
-    print(invoice)
-    return invoice
+# @plugin.method("printinvoice")
+# def printinvoice():
+#     """Prints invoice."""
+#     l1 = LightningRpc("/home/ubuntu/.lightning/testnet/lightning-rpc")
+#     invoice = l1.invoice(100, "lbl{}".format(random.random()), "testpayment")
+#     print("invoice")
+#     print(invoice)
+#     return invoice
+#     # return get_rates(plugin, cu
 
-    # return get_rates(plugin, cu
+# @plugin.method("stablesendcustommmsg")
+# def stablesendcustommmsg(plugin):
+#     """Gets currency from given APIs."""
+#     l1 = LightningRpc("/home/ubuntu/.lightning/testnet/lightning-rpc")
+#     result = l1.sendcustommsg("030d21990f4c6394165aabd43e793ea572b822fa33c2fd2c7f9b406315e191234c","0X68656C6C6F")
+#     return result
 
-@plugin.method("stablesendcustommmsg")
-def stablesendcustommmsg(plugin):
-    """Gets currency from given APIs."""
-    l1 = LightningRpc("/home/ubuntu/.lightning/testnet/lightning-rpc")
-    result = l1.sendcustommsg("030d21990f4c6394165aabd43e793ea572b822fa33c2fd2c7f9b406315e191234c","0X68656C6C6F")
-    return result
-
-@plugin.method("acceptstable")
-def acceptstable(plugin, currency):
-    return {"hello!" : 2}
-    # return get_rates(plugin, currency.upper())
+# @plugin.method("acceptstable")
+# def acceptstable(plugin, currency):
+#     return {"hello!" : 2}
+#     # return get_rates(plugin, currency.upper())
 
 @plugin.method("currencyconvert")
 def currencyconvert(plugin, amount, currency):
@@ -200,99 +196,119 @@ def currencyconvert(plugin, amount, currency):
     rates = get_rates(plugin, currency.upper())
     if len(rates) == 0:
         raise Exception("No values available for currency {}".format(currency.upper()))
+
     val = statistics.median([m.millisatoshis for m in rates.values()]) * float(amount)
+    
+    print("Estimated USD price =", "{:.2f}".format(100000000000 / statistics.median([m.millisatoshis for m in rates.values()])))
+
     return {"msat": Millisatoshi(round(val))}
 
-# 5 possible initial scenarios:
-# Scenario 1 - amount to small for payment => do nothing
-# Scenario 2 - node is stableReceiver and expects to get paid => enter expect payment loop
-# Scenario 3 - node is stableReceiver and expects to pay => pay
-# Scenario 4 - node is stableProvider and expects to pay => pay
-# Scenario 5 - node is stableProvider and expects to get paid => enter expect payment loop
-def check_stables(stable_channel):
-    print(stable_channel.is_stable_receiver)
-    l1 = LightningRpc(stable_channel.lightning_rpc_path)
+# 5 scenarios
+# 1 - Difference to small to worry about = do nothing
+# 2 - Node is stableReceiver and needs to get paid = wait 60 seconds; check on payment
+# 3 - Node is stableProvider and needs to get paid = wait 60 seconds; check on payment
+# 4 - Node is stableReceiver and needs to pay = keysend
+# 5 - Node is stableProvider and needs to pay = keysend
+# "sc" = "Stable Channel" object
+def check_stables(sc):
+    l1 = LightningRpc(sc.lightning_rpc_path)
 
-    expected_msats = currencyconvert(plugin, stable_channel.expected_dollar_amount, "USD")['msat']
+    expected_msats = currencyconvert(plugin, sc.expected_dollar_amount, "USD")['msat']
 
-    # Ensure connected
-    print("LN connection details" + l1.connect(stable_channel.counterparty))
+    # ensure connected ... 
+    print(l1.connect(sc.counterparty))
     user_funds_data = l1.listfunds()
     channels = user_funds_data.get("channels", [])
     
     for channel in channels:
-        if channel.get("short_channel_id") == stable_channel.short_channel_id:
-            stable_channel.our_balance = channel.get("our_amount_msat")
-            stable_channel.their_balance = Millisatoshi.__sub__(channel.get("amount_msat"), stable_channel.our_balance)
-            print("Our balance.................... = " + str(stable_channel.our_balance))
-            print("Their balance.................. = " + str(stable_channel.their_balance))
+        if channel.get("short_channel_id") == sc.short_channel_id:
+            sc.our_balance = channel.get("our_amount_msat")
+            sc.their_balance = Millisatoshi.__sub__(channel.get("amount_msat"), sc.our_balance)
+            # print("Our balance.................... = " + str(sc.our_balance))
+            # print("Their balance.................. = " + str(sc.their_balance))
    
-    if stable_channel.is_stable_receiver:
-        stable_channel.stable_receiver_dollar_amount = round((int(stable_channel.our_balance) * stable_channel.expected_dollar_amount) / int(expected_msats), 3)
-    else:
-        stable_channel.stable_receiver_dollar_amount = round((int(stable_channel.their_balance) * stable_channel.expected_dollar_amount) / int(expected_msats), 3)
-    
-    # Get time
-    eastern_timezone = pytz.timezone('US/Eastern')
-    current_time_et = datetime.datetime.now(eastern_timezone)
-    formatted_time = current_time_et.strftime('%A, %B %d, %Y %I:%M:%S %p %Z')
 
-    print("Time = " + formatted_time)
-    print("Is stable receiver?......     = " + str(stable_channel.is_stable_receiver))
-    print("Stable asset.............     = USD")
-    print("Expected stable reciever amt  = " + str(stable_channel.expected_dollar_amount))
-    print("Current stable receiver amt   = " + str(stable_channel.stable_receiver_dollar_amount))
-    print("Minimum margin ratio........  = " + str(stable_channel.minimum_margin_ratio))
-    # print("Current margin ratio........ = " + str("TODO"))
-    print("Expected stable receiver msats= " + str(expected_msats))
-    
-    if stable_channel.is_stable_receiver:
-        print("Current stable receiver msats = " + str(stable_channel.our_balance))
+    if sc.is_stable_receiver:
+        sc.stable_receiver_dollar_amount = round((int(sc.our_balance) * sc.expected_dollar_amount) / int(expected_msats), 3)
     else:
-        print("Current stable receiver msats = " + str(stable_channel.their_balance))
+        sc.stable_receiver_dollar_amount = round((int(sc.their_balance) * sc.expected_dollar_amount) / int(expected_msats), 3)
+
+     # Set the timezone to Eastern Time (ET)
+    eastern_timezone = pytz.timezone('US/Eastern')
+
+    # Get the current time in the Eastern Time zone
+    current_time_et = datetime.datetime.now(eastern_timezone)
+
+    # Format the current time prettily
+    sc.formatted_datetime = current_time_et.strftime('%A, %B %d, %Y %I:%M:%S %p %Z')
+
+    sc.log_json()
+
+    # Print the formatted time
+    # print("Time = " + formatted_time)
+    # print("Price feed median = ..... ")
+    # print("Is stable receiver?......     = " + str(sc.is_stable_receiver))
+    # print("Stable asset.............     = USD")
+    # print("Expected stable reciever amt  = " + str(sc.expected_dollar_amount))
+    # print("Current stable receiver amt   = " + str(sc.stable_receiver_dollar_amount))
+    # print("Minimum margin ratio........  = " + str(sc.minimum_margin_ratio))
+    # print("Current margin ratio........ = " + str("TODO"))
+    # print("Expected stable receiver msats= " + str(expected_msats))
+    
+
+    if sc.is_stable_receiver:
+        print("Current stable receiver msats = " + str(sc.our_balance))
+    else:
+        print("Current stable receiver msats = " + str(sc.their_balance))
+
 
     amount_too_small = False
 
-    # scenario 1 - amount to small for payment => do nothingy
-    if abs(stable_channel.expected_dollar_amount - float(stable_channel.stable_receiver_dollar_amount)) < 0.01:
+    if abs(sc.expected_dollar_amount - float(sc.stable_receiver_dollar_amount)) < 0.01:
         amount_too_small = True
         print("Difference too small for payment.")
         print("")
     else:
         # Round to nearest msat
-        if stable_channel.is_stable_receiver:
-            may_need_to_pay_amount = round(abs(int(expected_msats) -  int(stable_channel.our_balance)))
+        if sc.is_stable_receiver:
+            may_need_to_pay_amount = round(abs(int(expected_msats) -  int(sc.our_balance)))
         else:
-            may_need_to_pay_amount = round(abs(int(expected_msats) - int(stable_channel.their_balance)))
+            may_need_to_pay_amount = round(abs(int(expected_msats) - int(sc.their_balance)))
 
-    # Scenario 2 - node is stableReceiver and expects to get paid => enter expect payment loop
-    if not amount_too_small and (stable_channel.stable_receiver_dollar_amount < stable_channel.expected_dollar_amount):
-        if stable_channel.is_stable_receiver:
-            print("As Stable Receiver, I expect to GET PAID.")
+    # USD price went down.
+    if not amount_too_small and (sc.stable_receiver_dollar_amount < sc.expected_dollar_amount):
+        # Scenario 1 - is stable receiver
+        if sc.is_stable_receiver:
+            print("As Stable Receiver, I expect to get paid.")
             # TODO add expect payment loop
 
-        # Scenario 3 - node is stableProvider and expects to pay => pay
-        elif not(stable_channel.is_stable_receiver):
-            print("As Stable Provider, I expect to PAY node ID = " + stable_channel.counterparty)
-            result = l1.keysend(stable_channel.counterparty,may_need_to_pay_amount)
+        # Scenario 2 - is stable provider
+        elif not(sc.is_stable_receiver):
+            print("As Stable Provider, I expect to pay.")
+            result = l1.keysend(sc.counterparty,may_need_to_pay_amount)
             print(result)
+
+    # Scenario 3
+    elif amount_too_small:
+        print("Price unchanged or difference too small. No payment needed.")
 
     # USD price went up
     # TODO why isnt expected_dollar_amount being a float?
-    elif not amount_too_small and stable_channel.stable_receiver_dollar_amount > stable_channel.expected_dollar_amount:
-        # Scenario 4 - mode is stableProvider and expects to pay => pay
-        if stable_channel.is_stable_receiver:
-            print("As Stable Receiver, I expect to PAY + " + stable_channel.counterparty)
-            result = l1.keysend(stable_channel.counterparty,may_need_to_pay_amount)
+    elif not amount_too_small and sc.stable_receiver_dollar_amount > sc.expected_dollar_amount:
+        # Scenario 4
+        if sc.is_stable_receiver:
+            print("As Stable Receiver, I expect to pay.")
+            result = l1.keysend(sc.counterparty,may_need_to_pay_amount)
             print(result)
 
-        # Scenario 5 - node is stableProvider and expects to get paid => enter expect payment loop
-        elif not(stable_channel.is_stable_receiver):
-            print("As Stable Provider, I expect to GET PAID.")
+        # Scenario 5
+        elif not(sc.is_stable_receiver):
+            print("As Stable Provider, I expect to get paid.")
+            print("Wait one minute, then check again ...")
             # do_expect_payment_loop(need_to_pay_amount + our_balance)
 
 
-    Timer(10, check_stables, args=[stable_channel]).start()
+    Timer(10, check_stables, args=[sc]).start()
 
 @plugin.init()
 def init(options, configuration, plugin):
@@ -304,8 +320,8 @@ def init(options, configuration, plugin):
         for s in sourceopts:
             parts = s.split(',')
             
-            if len(parts) != 6:
-                raise Exception("Too few or too many paramaters at start")
+            # if len(parts) != 6:
+            #     raise Exception("Too few or too many paramaters at start.")
 
             if parts[3] == "False":
                 is_stable_receiver = False
@@ -324,16 +340,16 @@ def init(options, configuration, plugin):
                 their_balance=0,
                 deliquency_meter=0,
                 stable_receiver_dollar_amount=0,
-                stable_provider_dollar_amount=0
+                stable_provider_dollar_amount=0,        
+                timestamp=0,
+                formatted_datetime=''
             )
 
-        stable_channel.print_values()
+        # stable_channel.print_values()
 
+        plugin.log("log test")
 
-    plugin.state_file = os.path.join(configuration['lightning-dir'],
-                                     "persistent-channels.json")
-
-    time.sleep(40)
+    time.sleep(15)
     check_stables(stable_channel)
 
 # As a bad example: binance,https://api.binance.com/api/v3/ticker/price?symbol=BTC{currency}T,price
