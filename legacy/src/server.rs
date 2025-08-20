@@ -27,8 +27,8 @@ const EXCHANGE_DATA_DIR: &str = "data/exchange";
 const EXCHANGE_NODE_ALIAS: &str = "exchange";
 const EXCHANGE_PORT: u16 = 9735;
 
-const DEFAULT_NETWORK: &str = "signet";
-const DEFAULT_CHAIN_SOURCE_URL: &str = "https://mutinynet.com/api/";
+const DEFAULT_NETWORK: &str = "bitcoin";
+const DEFAULT_CHAIN_SOURCE_URL: &str = "https://blockstream.info/api/";
 const EXPECTED_USD: f64 = 50.0;
 
 pub type DynNode = Arc<dyn LightningNode + Send + Sync>;
@@ -855,6 +855,8 @@ impl ServerApp {
                     formatted_datetime: "".to_string(),
                     sc_dir: LSP_DATA_DIR.to_string(),
                     prices: "".to_string(),
+                    onchain_btc: Bitcoin::from_sats(0),
+                    onchain_usd: USD(0.0),
                 };
 
                 let mut found = false;
@@ -1137,6 +1139,8 @@ impl ServerApp {
                                         formatted_datetime: "".to_string(),
                                         sc_dir: LSP_DATA_DIR.to_string(),
                                         prices: "".to_string(),
+                                        onchain_btc: Bitcoin::from_sats(0),
+                                        onchain_usd: USD(0.0),
                                     };
 
                                     self.stable_channels.push(stable_channel);
